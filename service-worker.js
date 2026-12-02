@@ -1,5 +1,5 @@
 // Change this version number (v1, v2, etc.) whenever you update your app files
-const CACHE_NAME = 'echo-demo-v24';
+const CACHE_NAME = 'echo-demo-v25';
 
 // These are the files the app needs to load instantly
 const ASSETS_TO_CACHE = [
@@ -49,6 +49,39 @@ self.addEventListener('fetch', (event) => {
   // Only intercept standard GET requests (ignore POST requests to your Worker)
   if (event.request.method !== 'GET') return;
 
+  const url = new URL(event.request.url);
+  // Cross-origin assets (CDN, Google Drive) are handled by the browser cache
+  if (url.origin !== self.location.origin) return;
+
+  const isHtml = event.request.mode === 'navigate' ||
+                 (event.request.headers.get('accept') || '').includes('text/html');
+
+  // HTML: stale-while-revalidate -> instant paint + fresh copy for the next visit
+  if (isHtml) {
+    event.respondWith(
+      caches.match(event.request).then((cachedResponse) => {
+        const networkResponse = fetch(event.request)
+          .then((response) => {
+            if (response && response.ok) {
+              const copy = response.clone();
+              caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+            }
+            return response;
+          })
+          .catch(() => cachedResponse);
+        return cachedResponse || networkResponse;
+      })
+    );
+    return;
+  }
+
+  // Static assets: cache first for instant loads.
+  // Only well-known static files are cached – API/data requests go straight to the network.
+  const staticDestinations = ['style', 'script', 'image', 'font', 'manifest'];
+  const isStaticFile = staticDestinations.includes(event.request.destination) ||
+    /\.(css|js|png|jpe?g|gif|svg|ico|webp|woff2?|ttf|json|webmanifest)$/i.test(url.pathname);
+  if (!isStaticFile) return;
+
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
       // If the file is in the cache, return it instantly (Offline mode)
@@ -56,7 +89,13 @@ self.addEventListener('fetch', (event) => {
         return cachedResponse;
       }
       // Otherwise, download it from the network
-      return fetch(event.request);
+      return fetch(event.request).then((response) => {
+        if (response && response.ok) {
+          const copy = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+        }
+        return response;
+      });
     })
   );
 });
