@@ -875,6 +875,70 @@ body.dark-mode .photo-upload-header {
   from { transform: rotate(0deg); }
   to   { transform: rotate(360deg); }
 }
+/* --- List filter: toggle row, active chips, result counter --- */
+.filter-toggle-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+.filter-toggle-bar .toggle-filter {
+  margin-bottom: 0;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--header-bg);
+  font-size: 0.9rem;
+  font-weight: 600;
+  user-select: none;
+}
+.filter-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.filter-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--tab-active);
+  background: var(--header-bg);
+  border: 1px solid var(--border-color);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.filter-chip-clear {
+  font-size: 0.78rem;
+  text-decoration: none;
+  padding: 0 4px;
+}
+.filter-mini-label {
+  display: block;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-color);
+  opacity: 0.65;
+  margin-bottom: 2px;
+}
+.list-result-info {
+  font-size: 0.82rem;
+  margin: 2px 0 8px;
+  min-height: 0;
+}
+.list-result-info:empty {
+  display: none;
+}
+.list-empty-filter {
+  color: var(--text-color);
+  opacity: 0.85;
+}
 </style>
 </head>
 <body class="font-medium">
@@ -1283,23 +1347,71 @@ function hydrateSmartGalleries() {
 }
 
 // Helper: check if a date string matches the month/day filters
-function isDateMatch(dateStr, monthFilter, dayFilter) {
-  if (!dateStr) return false;
-  let parts = dateStr.split(' ')[0].split('/');
-  if (parts.length !== 3) return false;
-  let day = parts[0];
-  let month = parts[1];
-  let year = parts[2];
-  let dateYMD = `${year}-${month}-${day}`;
-  let dateYM = `${year}-${month}`;
-  if (monthFilter && dayFilter) {
-    return dateYMD === dayFilter;
-  } else if (monthFilter) {
-    return dateYM === monthFilter;
-  } else if (dayFilter) {
-    return dateYMD === dayFilter;
+// Data dates look like "dd/mm/yyyy" (sometimes "yyyy-mm-dd"); the <input type="month">
+// and <input type="date"> filters give zero-padded "YYYY-MM" / "YYYY-MM-DD".
+// We normalise both sides so "5/3/2025" matches "2025-03" instead of failing silently.
+function normalizeDateParts(dateStr) {
+  if (!dateStr) return null;
+  let raw = String(dateStr).trim();
+  if (!raw) return null;
+  raw = raw.split(' ')[0].split('T')[0]; // drop the time part
+  const sep = raw.indexOf('-') !== -1 ? '-' : (raw.indexOf('/') !== -1 ? '/' : null);
+  if (!sep) return null;
+  let parts = raw.split(sep).map(p => p.trim());
+  if (parts.length !== 3) return null;
+
+  let year, month, day;
+  if (parts[0].length === 4) { // yyyy-mm-dd
+    year = parts[0]; month = parts[1]; day = parts[2];
+  } else {                     // dd/mm/yyyy
+    day = parts[0]; month = parts[1]; year = parts[2];
   }
+  year = parseInt(year, 10);
+  month = parseInt(month, 10);
+  day = parseInt(day, 10);
+  if (!year || !month || !day) return null;
+  if (year < 100) year += 2000;          // "05/03/25"
+  if (month < 1 || month > 12) return null;
+  if (day < 1 || day > 31) return null;
+
+  const pad = n => (n < 10 ? '0' + n : '' + n);
+  return {
+    year: String(year),
+    month: pad(month),
+    day: pad(day),
+    ym: year + '-' + pad(month),
+    ymd: year + '-' + pad(month) + '-' + pad(day)
+  };
+}
+
+function isDateMatch(dateStr, monthFilter, dayFilter) {
+  if (!monthFilter && !dayFilter) return true;
+  const date = normalizeDateParts(dateStr);
+  if (!date) return false;
+  if (monthFilter && dayFilter) return date.ymd === dayFilter;
+  if (monthFilter) return date.ym === monthFilter;
+  if (dayFilter) return date.ymd === dayFilter;
   return true;
+}
+
+// Helper: equipment search that ignores case, extra spaces and separators
+// ("eq01", "EQ-01", " eq 01 " all match "EQ-01")
+function normalizeSearchText(str) {
+  return String(str == null ? '' : str).toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function equipMatches(shortName) {
+  const query = normalizeSearchText(filterEquipId);
+  if (!query) return true;
+  const name = normalizeSearchText(shortName);
+  if (!name) return false;
+  if (name.indexOf(query) !== -1) return true;
+  // Every typed word must appear somewhere in the name
+  const words = query.split(' ').filter(Boolean);
+  if (words.length > 1 && words.every(w => name.indexOf(w) !== -1)) return true;
+  // Ignore separators so "eq01" also finds "EQ-01"
+  const strip = s => s.replace(/[\s\-_/.\\]+/g, '');
+  return strip(name).indexOf(strip(query)) !== -1;
 }
 
 // Helper: get date for current status (repair)
@@ -1356,7 +1468,10 @@ let filterEquipId = '';
 let filterMonth = '';
 let filterDay = '';
 let filterDateType = 'request';
-let filterVisible = false;
+// Remember whether the user had the filter row open (survives re-render + reload)
+let filterVisible = (function () {
+  try { return sessionStorage.getItem('listFilterVisible') === '1'; } catch (e) { return false; }
+})();
 let loadingRequests = false;
 let loadingRepairs = false;
 let zoomLevel = 100;
@@ -1853,6 +1968,8 @@ function clearAllListScrollPositions() {
 
 function showPage(page) {
   stopRefreshTimer();
+  // A pending debounced filter must not re-render the list once we leave it
+  clearTimeout(filterApplyTimer);
   $('#bottomNav a').removeClass('active');
   $(`#bottomNav a[data-page="${page}"]`).addClass('active');
   
@@ -2004,8 +2121,10 @@ function syncAllData(force = false, onDone = null) {
       let scrollY = window.scrollY;
       const groupsList = document.getElementById('groupsList');
       // Rebuilding only the card list keeps the tabs/filters intact (much faster)
-      if (groupsList) groupsList.innerHTML = renderGroups();
-      else renderRequestsList();
+      if (groupsList) {
+        groupsList.innerHTML = renderGroups();
+        updateListResultInfo();
+      } else renderRequestsList();
       window.scrollTo(0, scrollY);
     } else if (currentPage === 'home') {
       renderHomeStats();
@@ -2440,9 +2559,22 @@ function submitRepairRequest() {
 
 function toggleFilter() {
   filterVisible = !filterVisible;
-  if (filterVisible) $('#filterRow').slideDown();
-  else $('#filterRow').slideUp();
-  $('#toggleFilterIcon').toggleClass('bi-eye bi-eye-slash');
+  try {
+    sessionStorage.setItem('listFilterVisible', filterVisible ? '1' : '0');
+  } catch (e) { /* private mode – ignore */ }
+  const row = document.getElementById('filterRow');
+  if (row) {
+    if (filterVisible) $(row).stop(true, true).slideDown(180);
+    else $(row).stop(true, true).slideUp(180);
+  }
+  const icon = document.getElementById('toggleFilterIcon');
+  if (icon) {
+    icon.classList.toggle('bi-eye', !filterVisible);
+    icon.classList.toggle('bi-eye-slash', filterVisible);
+  }
+  const text = document.getElementById('toggleFilterText');
+  if (text) text.textContent = filterVisible ? 'លាក់តម្រង' : 'បង្ហាញតម្រង';
+  if (filterVisible) updateFilterSummary();
 }
 
 // ================== LIST PAGINATION (REP-ID cards) ==================
@@ -2475,6 +2607,8 @@ window.showMoreList = function(kind) {
   const listEl = document.getElementById('groupsList');
   if (listEl) {
     listEl.innerHTML = renderGroups();
+    updateFilterSummary();
+    updateListResultInfo();
   } else {
     renderRequestsList();
   }
@@ -2486,6 +2620,168 @@ window.showMoreList = function(kind) {
     window.scrollTo(0, Math.max(0, y));
   }
 };
+
+// ================== LIVE FILTER (list tab) ==================
+// Filtering rebuilds ONLY #groupsList, so the filter inputs keep their focus,
+// the mobile keyboard stays open and the page does not jump to the top.
+const FILTER_DEBOUNCE_MS = 250;
+let filterApplyTimer = null;
+let lastRenderCounts = { repairs: 0, parts: 0 };
+
+function hasActiveFilter() {
+  return !!(filterEquipId || filterMonth || filterDay);
+}
+
+const pad2 = n => (String(n).length < 2 ? '0' + String(n) : String(n));
+
+// Accept "2025-03" (native picker) and also "3/2025" (text fallback on old mobile browsers)
+function normalizeFilterMonth(value) {
+  const v = String(value == null ? '' : value).trim();
+  if (!v) return '';
+  let m = /^(\d{4})-(\d{1,2})$/.exec(v);
+  if (m) return `${m[1]}-${pad2(m[2])}`;
+  m = /^(\d{1,2})\/(\d{4})$/.exec(v);
+  if (m) return `${m[2]}-${pad2(m[1])}`;
+  return v;
+}
+
+// Accept "2025-03-05" (native picker) and also "5/3/2025" / "05/03/25"
+function normalizeFilterDay(value) {
+  const v = String(value == null ? '' : value).trim();
+  if (!v) return '';
+  const parsed = normalizeDateParts(v);
+  return parsed ? parsed.ymd : v;
+}
+
+function readFilterInputs() {
+  const equipEl = document.getElementById('searchEquip');
+  const typeEl = document.getElementById('filterDateType');
+  const monthEl = document.getElementById('searchMonth');
+  const dayEl = document.getElementById('searchDay');
+  if (equipEl) filterEquipId = (equipEl.value || '').trim();
+  if (typeEl) filterDateType = typeEl.value || 'request';
+  if (monthEl) filterMonth = normalizeFilterMonth(monthEl.value);
+  if (dayEl) filterDay = normalizeFilterDay(dayEl.value);
+}
+
+function formatMonthLabel(value) {            // "2025-03" -> "03/2025"
+  const m = /^(\d{4})-(\d{2})$/.exec(value || '');
+  return m ? `${m[2]}/${m[1]}` : value;
+}
+
+function formatDayLabel(value) {              // "2025-03-05" -> "05/03/2025"
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value || '');
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : value;
+}
+
+function dateTypeLabel() {
+  const labels = {
+    request: 'កាលបរិច្ឆេទស្នើសុំ',
+    delivery: 'កាលបរិច្ឆេទផ្ញើមកLM17',
+    confirm: 'កាលបរិច្ឆេទទទួលសម្ភារ'
+  };
+  return labels[filterDateType] || labels.request;
+}
+
+// Chips showing which filters are active (visible even when the row is collapsed)
+function updateFilterSummary() {
+  const el = document.getElementById('filterSummary');
+  if (!el) return;
+  if (!hasActiveFilter()) { el.innerHTML = ''; return; }
+  const chips = [];
+  if (filterEquipId) {
+    chips.push(`<span class="filter-chip"><i class="bi bi-truck me-1"></i>${escapeHtml(filterEquipId)}</span>`);
+  }
+  if (filterMonth || filterDay) {
+    const value = filterDay ? formatDayLabel(filterDay) : formatMonthLabel(filterMonth);
+    chips.push(`<span class="filter-chip"><i class="bi bi-calendar3 me-1"></i>${escapeHtml(dateTypeLabel())}: ${escapeHtml(value)}</span>`);
+  }
+  el.innerHTML = chips.join('') +
+    `<button type="button" class="btn btn-sm btn-link filter-chip-clear" onclick="clearFilters()">សម្អាត</button>`;
+}
+
+// Result counter shown under the tab bars
+function updateListResultInfo() {
+  const el = document.getElementById('listResultInfo');
+  if (!el) return;
+  if (!hasActiveFilter()) { el.innerHTML = ''; return; }
+  const repairs = lastRenderCounts.repairs || 0;
+  const parts = lastRenderCounts.parts || 0;
+  let detail;
+  if (activeMainTab === 'repairStatus') detail = `${repairs} ការជួសជុល`;
+  else if (activeMainTab === 'partStatus') detail = `${parts} ក្រុមសម្ភារ`;
+  else detail = `${repairs} ការជួសជុល · ${parts} ក្រុមសម្ភារ`;
+  el.innerHTML = (repairs + parts) === 0
+    ? `<span class="text-muted"><i class="bi bi-search me-1"></i>រកមិនឃើញលទ្ធផលតាមតម្រងទេ</span>`
+    : `<span class="text-muted"><i class="bi bi-funnel me-1"></i>រកឃើញ ${detail}</span>`;
+}
+
+// True only while the list page is on screen (guards against re-rendering other pages)
+function isListPageVisible() {
+  try {
+    return $('#bottomNav a.active').data('page') === 'list';
+  } catch (e) {
+    return false;
+  }
+}
+
+// Rebuild only the cards – tabs, filter inputs, focus and scroll stay untouched
+function refreshFilteredList(options) {
+  const opts = options || {};
+  resetListLimits();
+  const listEl = document.getElementById('groupsList');
+  if (listEl) {
+    listEl.innerHTML = renderGroups();
+    updateFilterSummary();
+    updateListResultInfo();
+    if (opts.scrollToList) {
+      const target = document.getElementById('listResultInfo') || listEl;
+      const y = target.getBoundingClientRect().top + window.scrollY - 70;
+      window.scrollTo({ top: Math.max(0, y), behavior: 'smooth' });
+    }
+  } else if (isListPageVisible()) {
+    renderRequestsList();
+  }
+}
+
+function applyFiltersLive() {
+  readFilterInputs();
+  refreshFilteredList();
+}
+window.applyFiltersLive = applyFiltersLive;
+
+function scheduleFiltersApply() {
+  clearTimeout(filterApplyTimer);
+  filterApplyTimer = setTimeout(applyFiltersLive, FILTER_DEBOUNCE_MS);
+}
+
+// Delegated listeners keep working after the filter row is re-rendered
+document.addEventListener('input', function(e) {
+  const id = e.target && e.target.id;
+  if (id === 'searchEquip' || id === 'searchMonth' || id === 'searchDay') scheduleFiltersApply();
+});
+
+document.addEventListener('change', function(e) {
+  const id = e.target && e.target.id;
+  if (id === 'filterDateType' || id === 'searchMonth' || id === 'searchDay') {
+    clearTimeout(filterApplyTimer);
+    applyFiltersLive();
+  }
+});
+
+document.addEventListener('keydown', function(e) {
+  if (e.key !== 'Enter') return;
+  const id = e.target && e.target.id;
+  if (id === 'searchEquip' || id === 'searchMonth' || id === 'searchDay') {
+    e.preventDefault();
+    clearTimeout(filterApplyTimer);
+    readFilterInputs();
+    refreshFilteredList({ scrollToList: true });
+  }
+});
+
+// applyFilters() / clearFilters() are defined once, together with the tab handlers
+// (they only refresh #groupsList – they never re-render the whole page).
 
 function renderRequestsList() {
   let equipDatalist = '<datalist id="searchEquipDatalist">';
@@ -2543,22 +2839,28 @@ function renderRequestsList() {
         <button class="btn btn-sm btn-outline-secondary sync-btn" onclick="manualSync()" title="ចុចដើម្បីធ្វើសមកាលកម្ម"><i class="bi bi-arrow-repeat"></i> <span class="sync-btn-label">${getLastSyncLabel()}</span></button>
       </div>
     </div>
-    <div class="toggle-filter" onclick="toggleFilter()">
-      <i class="bi ${filterVisible ? 'bi-eye-slash' : 'bi-eye'}" id="toggleFilterIcon"></i> ${filterVisible ? 'លាក់តម្រង' : 'បង្ហាញតម្រង'}
+    <div class="filter-toggle-bar">
+      <div class="toggle-filter" onclick="toggleFilter()">
+        <i class="bi ${filterVisible ? 'bi-eye-slash' : 'bi-eye'}" id="toggleFilterIcon"></i>
+        <span id="toggleFilterText">${filterVisible ? 'លាក់តម្រង' : 'បង្ហាញតម្រង'}</span>
+      </div>
+      <div id="filterSummary" class="filter-summary"></div>
     </div>
     <div id="filterRow" class="filter-row" style="display: ${filterVisible ? 'flex' : 'none'};">
-      <div class="filter-item"><input type="text" class="form-control" id="searchEquip" list="searchEquipDatalist" placeholder="ស្វែងរកតាមរថយន្ត/គ្រឿងចក្រ" value="${escapeHtml(filterEquipId)}">${equipDatalist}</div>
+      <div class="filter-item"><label class="filter-mini-label" for="searchEquip">រថយន្ត/គ្រឿងចក្រ</label><input type="text" class="form-control" id="searchEquip" list="searchEquipDatalist" placeholder="ស្វែងរកតាមរថយន្ត/គ្រឿងចក្រ" value="${escapeHtml(filterEquipId)}" autocomplete="off" enterkeyhint="search">${equipDatalist}</div>
       <div class="filter-item">
+        <label class="filter-mini-label" for="filterDateType">ប្រភេទកាលបរិច្ឆេទ</label>
         <select class="form-select" id="filterDateType">
           <option value="request" ${filterDateType === 'request' ? 'selected' : ''}>កាលបរិច្ឆេទស្នើសុំ</option>
           <option value="delivery" ${filterDateType === 'delivery' ? 'selected' : ''}>កាលបរិច្ឆេទផ្ញើមកLM17</option>
           <option value="confirm" ${filterDateType === 'confirm' ? 'selected' : ''}>កាលបរិច្ឆេទទទួលសម្ភារ</option>
         </select>
       </div>
-      <div class="filter-item"><input type="month" class="form-control" id="searchMonth" placeholder="ខែ (YYYY-MM)" value="${escapeHtml(filterMonth)}"></div>
-      <div class="filter-item"><input type="date" class="form-control" id="searchDay" placeholder="ថ្ងៃ" value="${escapeHtml(filterDay)}"></div>
-      <div class="filter-item d-flex gap-2"><button class="btn btn-primary flex-grow-1" onclick="applyFilters()">ស្វែងរក</button><button class="btn btn-outline-secondary" onclick="clearFilters()">សម្អាត</button></div>
+      <div class="filter-item"><label class="filter-mini-label" for="searchMonth">ខែ</label><input type="month" class="form-control" id="searchMonth" value="${escapeHtml(filterMonth)}"></div>
+      <div class="filter-item"><label class="filter-mini-label" for="searchDay">ថ្ងៃ</label><input type="date" class="form-control" id="searchDay" value="${escapeHtml(filterDay)}"></div>
+      <div class="filter-item d-flex gap-2 align-items-end"><button class="btn btn-primary flex-grow-1" onclick="applyFilters()"><i class="bi bi-search me-1"></i>ស្វែងរក</button><button class="btn btn-outline-secondary" onclick="clearFilters()" title="សម្អាតតម្រង"><i class="bi bi-x-circle"></i></button></div>
     </div>
+    <div id="listResultInfo" class="list-result-info"></div>
   `;
   
   let html = `
@@ -2569,6 +2871,8 @@ function renderRequestsList() {
     <div id="groupsList">${renderGroups()}</div>
   </div>`;
   $('#app').html(html);
+  updateFilterSummary();
+  updateListResultInfo();
 }
 
 function scrollActiveTabIntoView(barId, activeValue) {
@@ -2598,6 +2902,8 @@ function toggleSortOrder() {
 
 function renderGroups() {
   let html = '';
+  // Counts are recalculated per render so the filter result counter stays accurate
+  lastRenderCounts = { repairs: 0, parts: 0 };
   
   if (activeMainTab === 'all') {
     let filteredRepairs = repairRequests;
@@ -2635,7 +2941,7 @@ function renderGroups() {
     let filteredRepairs = repairRequests;
     
     if (filterEquipId) {
-      filteredRepairs = filteredRepairs.filter(r => r.shortName && r.shortName.toLowerCase().includes(filterEquipId.toLowerCase()));
+      filteredRepairs = filteredRepairs.filter(r => equipMatches(r.shortName));
     }
     if (filterMonth || filterDay) {
       filteredRepairs = filteredRepairs.filter(req => {
@@ -2657,7 +2963,7 @@ function renderGroups() {
     let filteredGroups = requestGroups;
     
     if (filterEquipId) {
-      filteredGroups = filteredGroups.filter(g => g.shortName && g.shortName.toLowerCase().includes(filterEquipId.toLowerCase()));
+      filteredGroups = filteredGroups.filter(g => equipMatches(g.shortName));
     }
     if (filterMonth || filterDay) {
       filteredGroups = filteredGroups.map(group => {
@@ -2701,16 +3007,25 @@ function renderGroups() {
       }
     });
     html += viewMoreButtonHtml('parts', Math.min(totalPartCards, partCardsLimit), totalPartCards);
+    lastRenderCounts.parts = totalPartCards;
   }
   
-  if (!html) html = '<p class="text-muted">មិនមានទិន្នន័យទេ។</p>';
+  if (!html) {
+    html = hasActiveFilter()
+      ? `<div class="list-empty-filter text-center py-3">
+           <i class="bi bi-search fs-4 d-block mb-2"></i>
+           <p class="text-muted mb-2">រកមិនឃើញទិន្នន័យដែលត្រូវនឹងតម្រងទេ។</p>
+           <button class="btn btn-sm btn-outline-secondary" onclick="clearFilters()"><i class="bi bi-x-circle me-1"></i>សម្អាតតម្រង</button>
+         </div>`
+      : '<p class="text-muted">មិនមានទិន្នន័យទេ។</p>';
+  }
   return html;
 }
 
 function renderRepairGroups(includeHeader = true, filteredRepairs = null) {
   let html = '';
   let repairs = filteredRepairs !== null ? filteredRepairs : repairRequests;
-  if (filterEquipId) repairs = repairs.filter(r => r.shortName && r.shortName.toLowerCase().includes(filterEquipId.toLowerCase()));
+  if (filterEquipId) repairs = repairs.filter(r => equipMatches(r.shortName));
   if (filterMonth || filterDay) {
     repairs = repairs.filter(req => {
       let dateStr = filterDateType === 'request' ? req.requestDate : req.driverConfirmDate;
@@ -2747,6 +3062,7 @@ function renderRepairGroups(includeHeader = true, filteredRepairs = null) {
     repairIdx++;
   });
   html += viewMoreButtonHtml('repairs', visibleRepairs.length, repairs.length);
+  lastRenderCounts.repairs = repairs.length;
   if (!html) return '';
   const header = includeHeader
     ? `<h6 class="list-section-title"><i class="bi bi-tools me-1"></i>ការជួសជុល (${repairs.length})</h6>`
@@ -2757,7 +3073,7 @@ function renderRepairGroups(includeHeader = true, filteredRepairs = null) {
 function renderPartGroups(includeHeader = true, filteredGroups = null) {
   let html = '';
   let groups = filteredGroups !== null ? filteredGroups : requestGroups;
-  if (filterEquipId) groups = groups.filter(g => g.shortName && g.shortName.toLowerCase().includes(filterEquipId.toLowerCase()));
+  if (filterEquipId) groups = groups.filter(g => equipMatches(g.shortName));
   if (filterMonth || filterDay) {
     groups = groups.map(group => {
       let filteredParts = group.parts.filter(part => {
@@ -2784,6 +3100,7 @@ function renderPartGroups(includeHeader = true, filteredGroups = null) {
     }
   });
   html += viewMoreButtonHtml('parts', Math.min(totalCards, partLimit), totalCards);
+  lastRenderCounts.parts = totalCards;
   if (!html) return '';
   const header = includeHeader
     ? `<h6 class="list-section-title"><i class="bi bi-box-seam me-1"></i>សម្ភារ (${totalCards})</h6>`
@@ -2912,19 +3229,20 @@ window.setPurchaseTypeFilter = function(filter) {
 };
 
 window.applyFilters = function() {
-  filterEquipId = $('#searchEquip').val();
-  filterDateType = $('#filterDateType').val();
-  filterMonth = $('#searchMonth').val();
-  filterDay = $('#searchDay').val();
-  resetListLimits();
-  renderRequestsList();
+  clearTimeout(filterApplyTimer);
+  readFilterInputs();
+  refreshFilteredList({ scrollToList: true });
 };
 window.clearFilters = function() {
+  clearTimeout(filterApplyTimer);
   filterEquipId = ''; filterDateType = 'request'; filterMonth = ''; filterDay = '';
-  $('#searchEquip').val(''); $('#filterDateType').val('request'); $('#searchMonth').val(''); $('#searchDay').val('');
-  resetListLimits();
-  renderRequestsList();
+  const setVal = (id, value) => { const el = document.getElementById(id); if (el) el.value = value; };
+  setVal('searchEquip', ''); setVal('filterDateType', 'request');
+  setVal('searchMonth', ''); setVal('searchDay', '');
+  refreshFilteredList();
 };
+
+// Filter chips + result counter are refreshed by renderRequestsList()/refreshFilteredList().
 
 // ================== REPAIR DETAIL VIEW ==================
 function toggleEdit(id) {
